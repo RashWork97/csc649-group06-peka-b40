@@ -186,3 +186,4 @@ def answer(question: str) -> tuple[str, list[str]]:
     if reply == REFUSAL:
         sources = []  # nothing relevant was used
     return reply, sources
+
