@@ -1,0 +1,188 @@
+"""
+The chatbot "brain".
+
+IMPORTANT: do not change the name, inputs or outputs of answer().
+The app (app/app.py) depends on it.
+
+    answer(question) -> (reply, sources)
+        reply   : str        the chatbot's answer
+        sources : list[str]  the Q&A questions used to make the answer
+
+How it works (RAG):
+    1. Load data/faq.csv (Question, Answer)
+    2. Turn every Q&A into an embedding (a list of numbers) - done once, then cached
+    3. For each user question, find the TOP_K best Q&As using HYBRID search:
+         - meaning score  : embeddings (understands "doctor" ~ "clinic")
+         - keyword score  : BM25 (exact words; rare words like "Sepang" count the most)
+       Embeddings alone confuse names that look alike ("Sepang" vs "Chenang"),
+       so the keyword score makes exact place and clinic names win.
+    4. Give those Q&As to Gemini as context and ask it to answer using ONLY them
+"""
+
+import hashlib
+import math
+import os
+import re
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
+from sentence_transformers import SentenceTransformer
+
+ROOT = Path(__file__).resolve().parent.parent
+FAQ_CSV = ROOT / "data" / "faq.csv"
+CACHE_DIR = ROOT / ".cache"  # ignored by git
+
+DOMAIN = (
+    "PeKa B40 panel clinics in Malaysia, and the government health programmes "
+    "PeKa Sihat (PeKa B40) and Skim Perubatan MADANI"
+)
+EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+# Tried in order: if one model is busy (503) or over its limit (429), the next one is used.
+# "latest" aliases always point to the newest model, so the code doesn't break when Google
+# retires an old version (gemini-2.5-flash from the slides is no longer given to new keys).
+GEMINI_MODELS = ["gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.1-flash-lite"]
+TOP_K = 5  # how many Q&As to give Gemini as context
+KEYWORD_WEIGHT = 0.5  # 0 = meaning only, 1 = keywords only
+SOURCE_CUTOFF = 0.75  # only show sources scoring at least 75% of the best match
+
+REFUSAL = "I am unable to provide the answer at this time, it is beyond my knowledge."
+
+SYSTEM_PROMPT = f"""You are a helpful chatbot about {DOMAIN}.
+Answer the user's question using ONLY the Q&A context you are given.
+If the answer is not in the context, reply with exactly:
+"{REFUSAL}"
+Do not make up clinics, addresses, phone numbers or opening hours.
+Keep answers short and helpful. Include the phone number and Google Maps link when you mention a clinic."""
+
+load_dotenv(ROOT / ".env")
+
+
+# ---------- 1 + 2. Load the Q&A data and embed it (cached) ----------
+
+def _load_index():
+    df = pd.read_csv(FAQ_CSV)
+    texts = (df["Question"] + " " + df["Answer"]).tolist()
+
+    # Re-use saved embeddings if faq.csv hasn't changed (saves ~1 minute per start)
+    file_hash = hashlib.md5(FAQ_CSV.read_bytes()).hexdigest()[:12]
+    cache_file = CACHE_DIR / f"faq-embeddings-{file_hash}.npy"
+
+    # CPU works on every laptop (Mac GPU support can crash on older macOS)
+    embedder = SentenceTransformer(EMBEDDING_MODEL, device="cpu")
+    if cache_file.exists():
+        embeddings = np.load(cache_file)
+    else:
+        print(f"Embedding {len(texts)} Q&A pairs (first run only, please wait)...")
+        embeddings = embedder.encode(texts, normalize_embeddings=True, show_progress_bar=True)
+        CACHE_DIR.mkdir(exist_ok=True)
+        for old in CACHE_DIR.glob("faq-embeddings-*.npy"):
+            old.unlink()  # embeddings of an older faq.csv are no longer needed
+        np.save(cache_file, embeddings)
+    return df, embedder, embeddings
+
+
+_df, _embedder, _embeddings = _load_index()
+
+
+# ---------- 3a. Keyword search (BM25) ----------
+# Words that appear everywhere don't help find the right row
+STOPWORDS = {
+    "a", "an", "and", "any", "are", "at", "can", "do", "does", "for", "how", "i", "in", "is",
+    "it", "me", "my", "near", "of", "on", "or", "the", "there", "to", "what", "where", "which",
+    "who", "with", "you", "your",
+}
+
+
+def _tokens(text: str) -> list[str]:
+    return [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOPWORDS]
+
+
+class BM25:
+    """Classic keyword ranking: rewards rare words that appear in a (short) document."""
+
+    def __init__(self, documents: list[str], k1: float = 1.5, b: float = 0.75):
+        self.docs = [Counter(_tokens(d)) for d in documents]
+        self.lengths = np.array([sum(d.values()) for d in self.docs], dtype=float)
+        self.avg_length = self.lengths.mean()
+        self.k1, self.b = k1, b
+        doc_freq = Counter(word for d in self.docs for word in d)
+        n = len(self.docs)
+        self.idf = {w: math.log(1 + (n - df + 0.5) / (df + 0.5)) for w, df in doc_freq.items()}
+
+    def scores(self, query: str) -> np.ndarray:
+        result = np.zeros(len(self.docs))
+        norm = self.k1 * (1 - self.b + self.b * self.lengths / self.avg_length)
+        for word in set(_tokens(query)):
+            if word not in self.idf:
+                continue
+            tf = np.array([d.get(word, 0) for d in self.docs], dtype=float)
+            result += self.idf[word] * tf * (self.k1 + 1) / (tf + norm)
+        return result
+
+
+# Keywords are matched against the QUESTION column: it holds the clinic name, city and state,
+# and is short, so a "Which clinics are in Sepang?" row isn't buried by long answers.
+_bm25 = BM25(_df["Question"].tolist())
+
+
+# ---------- 3b. Hybrid retrieval ----------
+
+def retrieve(question: str, k: int = TOP_K) -> pd.DataFrame:
+    # Meaning score: cosine similarity (embeddings are normalised), roughly 0..1
+    q = _embedder.encode([question], normalize_embeddings=True)[0]
+    meaning = _embeddings @ q
+
+    # Keyword score: scaled so the best match = 1 (all 0 if no word matches)
+    keywords = _bm25.scores(question)
+    if keywords.max() > 0:
+        keywords = keywords / keywords.max()
+
+    score = (1 - KEYWORD_WEIGHT) * meaning + KEYWORD_WEIGHT * keywords
+    top = np.argsort(-score)[:k]
+    rows = _df.iloc[top].copy()
+    rows["score"] = score[top]
+    return rows
+
+
+# ---------- 4. Ask Gemini to answer from that context ----------
+
+def answer(question: str) -> tuple[str, list[str]]:
+    if not question or not question.strip():
+        return "Please type a question, e.g. \"Which PeKa B40 clinics are in Shah Alam?\"", []
+
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        return "The chatbot is not set up yet: GEMINI_API_KEY is missing from the .env file.", []
+
+    rows = retrieve(question)
+    context = "\n\n".join(f"Q: {q}\nA: {a}" for q, a in zip(rows["Question"], rows["Answer"]))
+    prompt = f"Context:\n{context}\n\nQuestion: {question}"
+    # Only show sources that are nearly as relevant as the best one
+    best = rows["score"].max()
+    sources = rows.loc[rows["score"] >= SOURCE_CUTOFF * best, "Question"].tolist()
+
+    client = genai.Client(api_key=api_key)
+    for model in GEMINI_MODELS:
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=prompt,
+                config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
+            )
+            reply = (response.text or "").strip() or REFUSAL
+            break  # worked, stop trying other models
+        except Exception as error:
+            # shown in the terminal, not to the user
+            print(f"[Gemini error] {model} -> {type(error).__name__}: {error}")
+    else:
+        # every model failed
+        return "Sorry, the limit is reached or the service is busy. Please try again in a moment.", []
+
+    if reply == REFUSAL:
+        sources = []  # nothing relevant was used
+    return reply, sources

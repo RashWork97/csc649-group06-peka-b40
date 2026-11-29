@@ -1,0 +1,33 @@
+"""
+The chat web page (Gradio).
+
+Run from the project folder:  uv run app/app.py
+Then open the link it prints, e.g. http://127.0.0.1:7860
+"""
+
+import sys
+from pathlib import Path
+
+# Let this file find the src/ folder
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+
+import gradio as gr
+
+from src.chatbot import answer
+
+
+def respond(message, history):
+    reply, sources = answer(message)
+    if not sources:
+        return reply
+    return reply + "\n\n**Sources:**\n" + "\n".join(f"- {s}" for s in sources)
+
+
+gr.ChatInterface(
+    fn=respond,
+    title="B40 Health Assistant",
+    description=(
+        "Find PeKa B40 panel clinics across Malaysia (address, phone number, map) "
+        "and get answers about the PeKa Sihat and Skim Perubatan MADANI programmes."
+    ),
+).launch()
