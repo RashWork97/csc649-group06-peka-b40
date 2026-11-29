@@ -94,7 +94,7 @@ _df, _embedder, _embeddings = _load_index()
 STOPWORDS = {
     "a", "an", "and", "any", "are", "at", "can", "do", "does", "for", "how", "i", "in", "is",
     "it", "me", "my", "near", "of", "on", "or", "the", "there", "to", "what", "where", "which",
-    "who", "with", "you", "your",
+    "who", "with", "you", "your","yang", "di", "dengan", "ini", "itu", "juga", "saya", "sudah", "sama", "bagi"
 }
 
 
@@ -186,3 +186,4 @@ def answer(question: str) -> tuple[str, list[str]]:
     if reply == REFUSAL:
         sources = []  # nothing relevant was used
     return reply, sources
+
