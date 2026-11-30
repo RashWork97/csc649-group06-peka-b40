@@ -64,6 +64,15 @@ load_dotenv(ROOT / ".env")
 
 # ---------- 1 + 2. Load the Q&A data and embed it (cached) ----------
 
+_cache: dict = {}
+
+# ---------- 1. Load the Q&A data (light) ----------
+
+def _get_df() -> pd.DataFrame:
+    if "df" not in _cache:
+        _cache["df"] = pd.read_csv(FAQ_CSV)
+    return _cache["df"]
+
 def _load_index():
     df = pd.read_csv(FAQ_CSV)
     texts = (df["Question"] + " " + df["Answer"]).tolist()
