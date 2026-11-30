@@ -176,6 +176,8 @@ def _search(query: str, k: int = TOP_K):
     score = (1 - KEYWORD_WEIGHT) * meaning + KEYWORD_WEIGHT * keywords
     top = np.argsort(-score)[:k]
     rows = df.iloc[top].copy()
+    rows["score"] = score[top]
+    return rows, float(meaning.max()), best_keyword
 
 
 def retrieve(question: str, k: int = TOP_K) -> pd.DataFrame:
