@@ -2,4 +2,5 @@
 
 from pathlib import Path
 
-LOGO_PATH = Path(__file__).resolve().parent / "assets" / "peka_logo.png"
+
+LOGO_PATH = Path(__file__).resolve().parent / "assets" / "pekalogo.png"
