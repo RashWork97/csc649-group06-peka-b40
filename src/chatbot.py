@@ -20,6 +20,7 @@ How it works (RAG):
 """
 
 import hashlib
+import logging
 import math
 import os
 import re
@@ -60,6 +61,7 @@ Do not make up clinics, addresses, phone numbers or opening hours.
 Keep answers short and helpful. Include the phone number and Google Maps link when you mention a clinic."""
 
 load_dotenv(ROOT / ".env")
+log = logging.getLogger("chatbot")
 
 
 # ---------- 1 + 2. Load the Q&A data and embed it (cached) ----------
@@ -180,7 +182,28 @@ def retrieve(question: str, k: int = TOP_K) -> pd.DataFrame:
     return _search(question, k)[0]
 
 
-# ---------- 4. Ask Gemini to answer from that context ----------
+# ---------- 5. Ask Gemini to answer from that context ----------
+
+def _ask_gemini(prompt: str, api_key: str) -> str | None:
+    """Tries each model in turn. Returns the reply text, or None if every model failed."""
+    from google import genai
+    from google.genai import types
+
+    if "client" not in _cache:
+        _cache["client"] = genai.Client(api_key=api_key)
+    for model in GEMINI_MODELS:
+        try:
+            response = _cache["client"].models.generate_content(
+                model=model,
+                contents=prompt,
+                config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
+            )
+            return (response.text or "").strip() or REFUSAL
+        except Exception as error:
+            # shown in the terminal, not to the user
+            log.warning("[Gemini error] %s -> %s: %s", model, type(error).__name__, error)
+    return None
+
 
 def answer(question: str) -> tuple[str, list[str]]:
     if not question or not question.strip():
@@ -193,31 +216,15 @@ def answer(question: str) -> tuple[str, list[str]]:
     rows = retrieve(question)
     context = "\n\n".join(f"Q: {q}\nA: {a}" for q, a in zip(rows["Question"], rows["Answer"]))
     prompt = f"Context:\n{context}\n\nQuestion: {question}"
+
     # Only show sources that are nearly as relevant as the best one
     best = rows["score"].max()
     sources = rows.loc[rows["score"] >= SOURCE_CUTOFF * best, "Question"].tolist()
 
-    from google import genai
-    from google.genai import types
-
-    client = genai.Client(api_key=api_key)
-    for model in GEMINI_MODELS:
-        try:
-            response = client.models.generate_content(
-                model=model,
-                contents=prompt,
-                config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
-            )
-            reply = (response.text or "").strip() or REFUSAL
-            break  # worked, stop trying other models
-        except Exception as error:
-            # shown in the terminal, not to the user
-            print(f"[Gemini error] {model} -> {type(error).__name__}: {error}")
-    else:
-        # every model failed
+    reply = _ask_gemini(prompt, api_key)
+    if reply is None:  # every model failed
         return "Sorry, the limit is reached or the service is busy. Please try again in a moment.", []
 
     if reply == REFUSAL:
         sources = []  # nothing relevant was used
     return reply, sources
-
