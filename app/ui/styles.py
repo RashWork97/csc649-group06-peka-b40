@@ -23,4 +23,25 @@ CUSTOM_CSS = """
 .dark .gradio-container h1 {
     color: #5BC0EB !important;
 }
+#brand-btn {
+    font-size: 20px;
+    font-weight: 700;
+    justify-content: flex-start;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+.nav-btn {
+    width: 100%;
+    justify-content: flex-start;
+    text-align: left;
+}
+
+#brand-btn img {
+    height: 55px;
+    width: auto;
+    margin-right: 8px;
+}
+
 """
