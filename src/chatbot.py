@@ -73,29 +73,39 @@ def _get_df() -> pd.DataFrame:
         _cache["df"] = pd.read_csv(FAQ_CSV)
     return _cache["df"]
 
-def _load_index():
-    df = pd.read_csv(FAQ_CSV)
-    texts = (df["Question"] + " " + df["Answer"]).tolist()
+# ---------- 2. Embeddings (heavy, cached on disk) ----------
 
-    # Re-use saved embeddings if faq.csv hasn't changed (saves ~1 minute per start)
-    file_hash = hashlib.md5(FAQ_CSV.read_bytes()).hexdigest()[:12]
-    cache_file = CACHE_DIR / f"faq-embeddings-{file_hash}.npy"
+def _get_index():
+    """Returns (embedder, embeddings). Loads sentence-transformers on first use."""
+    if "index" not in _cache:
+        from sentence_transformers import SentenceTransformer
 
-    # CPU works on every laptop (Mac GPU support can crash on older macOS)
-    embedder = SentenceTransformer(EMBEDDING_MODEL, device="cpu")
-    if cache_file.exists():
-        embeddings = np.load(cache_file)
-    else:
-        print(f"Embedding {len(texts)} Q&A pairs (first run only, please wait)...")
-        embeddings = embedder.encode(texts, normalize_embeddings=True, show_progress_bar=True)
-        CACHE_DIR.mkdir(exist_ok=True)
-        for old in CACHE_DIR.glob("faq-embeddings-*.npy"):
-            old.unlink()  # embeddings of an older faq.csv are no longer needed
-        np.save(cache_file, embeddings)
-    return df, embedder, embeddings
+        df = _get_df()
+        texts = (df["Question"] + " " + df["Answer"]).tolist()
+
+        # Re-use saved embeddings if faq.csv hasn't changed (saves ~1 minute per start)
+        file_hash = hashlib.md5(FAQ_CSV.read_bytes()).hexdigest()[:12]
+        cache_file = CACHE_DIR / f"faq-embeddings-{file_hash}.npy"
+
+        # CPU works on every laptop (Mac GPU support can crash on older macOS)
+        embedder = SentenceTransformer(EMBEDDING_MODEL, device="cpu")
+        if cache_file.exists():
+            embeddings = np.load(cache_file)
+        else:
+            print(f"Embedding {len(texts)} Q&A pairs (first run only, please wait)...")
+            embeddings = embedder.encode(texts, normalize_embeddings=True, show_progress_bar=True)
+            CACHE_DIR.mkdir(exist_ok=True)
+            for old in CACHE_DIR.glob("faq-embeddings-*.npy"):
+                old.unlink()  # embeddings of an older faq.csv are no longer needed
+            np.save(cache_file, embeddings)
+        _cache["index"] = (embedder, embeddings)
+    return _cache["index"]
 
 
-_df, _embedder, _embeddings = _load_index()
+def warm_up() -> None:
+    """Load everything now (the app calls this at start-up so the first question is fast)."""
+    _get_index()
+    _get_bm25()
 
 
 # ---------- 3a. Keyword search (BM25) ----------
@@ -136,26 +146,38 @@ class BM25:
 
 # Keywords are matched against the QUESTION column: it holds the clinic name, city and state,
 # and is short, so a "Which clinics are in Sepang?" row isn't buried by long answers.
-_bm25 = BM25(_df["Question"].tolist())
+
+def _get_bm25() -> BM25:
+    # Keywords are matched against the QUESTION column: it holds the clinic name, city and
+    # state, and is short, so a "Which clinics are in Sepang?" row isn't buried by long answers.
+    if "bm25" not in _cache:
+        _cache["bm25"] = BM25(_get_df()["Question"].tolist())
+    return _cache["bm25"]
 
 
-# ---------- 3b. Hybrid retrieval ----------
+# ---------- 3. Hybrid retrieval ----------
 
-def retrieve(question: str, k: int = TOP_K) -> pd.DataFrame:
+def _search(query: str, k: int = TOP_K):
+    """Returns (top rows, best meaning score of ALL rows, best raw keyword score of ALL rows)."""
+    df = _get_df()
+    embedder, embeddings = _get_index()
+
     # Meaning score: cosine similarity (embeddings are normalised), roughly 0..1
-    q = _embedder.encode([question], normalize_embeddings=True)[0]
-    meaning = _embeddings @ q
+    q = embedder.encode([query], normalize_embeddings=True)[0]
+    meaning = embeddings @ q
 
     # Keyword score: scaled so the best match = 1 (all 0 if no word matches)
-    keywords = _bm25.scores(question)
-    if keywords.max() > 0:
-        keywords = keywords / keywords.max()
+    raw = _get_bm25().scores(query)
+    best_keyword = float(raw.max())
+    keywords = raw / best_keyword if best_keyword > 0 else raw
 
     score = (1 - KEYWORD_WEIGHT) * meaning + KEYWORD_WEIGHT * keywords
     top = np.argsort(-score)[:k]
-    rows = _df.iloc[top].copy()
-    rows["score"] = score[top]
-    return rows
+    rows = df.iloc[top].copy()
+
+
+def retrieve(question: str, k: int = TOP_K) -> pd.DataFrame:
+    return _search(question, k)[0]
 
 
 # ---------- 4. Ask Gemini to answer from that context ----------
