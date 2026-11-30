@@ -197,6 +197,9 @@ def answer(question: str) -> tuple[str, list[str]]:
     best = rows["score"].max()
     sources = rows.loc[rows["score"] >= SOURCE_CUTOFF * best, "Question"].tolist()
 
+    from google import genai
+    from google.genai import types
+
     client = genai.Client(api_key=api_key)
     for model in GEMINI_MODELS:
         try:
