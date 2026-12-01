@@ -20,6 +20,7 @@ How it works (RAG):
 """
 
 import hashlib
+import logging
 import math
 import os
 import re
@@ -60,33 +61,84 @@ Do not make up clinics, addresses, phone numbers or opening hours.
 Keep answers short and helpful. Include the phone number and Google Maps link when you mention a clinic."""
 
 load_dotenv(ROOT / ".env")
+log = logging.getLogger("chatbot")
 
 
 # ---------- 1 + 2. Load the Q&A data and embed it (cached) ----------
 
-def _load_index():
-    df = pd.read_csv(FAQ_CSV)
-    texts = (df["Question"] + " " + df["Answer"]).tolist()
+_cache: dict = {}
 
-    # Re-use saved embeddings if faq.csv hasn't changed (saves ~1 minute per start)
-    file_hash = hashlib.md5(FAQ_CSV.read_bytes()).hexdigest()[:12]
-    cache_file = CACHE_DIR / f"faq-embeddings-{file_hash}.npy"
+# ---------- 1. Load the Q&A data (light) ----------
 
-    # CPU works on every laptop (Mac GPU support can crash on older macOS)
-    embedder = SentenceTransformer(EMBEDDING_MODEL, device="cpu")
-    if cache_file.exists():
-        embeddings = np.load(cache_file)
-    else:
-        print(f"Embedding {len(texts)} Q&A pairs (first run only, please wait)...")
-        embeddings = embedder.encode(texts, normalize_embeddings=True, show_progress_bar=True)
-        CACHE_DIR.mkdir(exist_ok=True)
-        for old in CACHE_DIR.glob("faq-embeddings-*.npy"):
-            old.unlink()  # embeddings of an older faq.csv are no longer needed
-        np.save(cache_file, embeddings)
-    return df, embedder, embeddings
+def _get_df() -> pd.DataFrame:
+    if "df" not in _cache:
+
+        if not FAQ_CSV.exists():
+            raise FileNotFoundError(
+                f"FAQ dataset not found: {FAQ_CSV}"
+            )
+
+        df = pd.read_csv(FAQ_CSV)
+
+        required = {"Question", "Answer"}
+
+        if not required.issubset(df.columns):
+            raise ValueError(
+                "FAQ CSV must contain Question and Answer columns."
+            )
+
+        df = df.dropna(subset=["Question", "Answer"]).copy()
+
+        df["Question"] = df["Question"].astype(str).str.strip()
+        df["Answer"] = df["Answer"].astype(str).str.strip()
+
+        df = df[
+            (df["Question"] != "") &
+            (df["Answer"] != "")
+        ]
+
+        df = df.drop_duplicates(subset=["Question"])
+
+        if df.empty:
+            raise ValueError("FAQ dataset contains no valid records.")
+
+        _cache["df"] = df.reset_index(drop=True)
+
+    return _cache["df"]
+
+# ---------- 2. Embeddings (heavy, cached on disk) ----------
+
+def _get_index():
+    """Returns (embedder, embeddings). Loads sentence-transformers on first use."""
+    if "index" not in _cache:
+        from sentence_transformers import SentenceTransformer
+
+        df = _get_df()
+        texts = (df["Question"] + " " + df["Answer"]).tolist()
+
+        # Re-use saved embeddings if faq.csv hasn't changed (saves ~1 minute per start)
+        file_hash = hashlib.md5(FAQ_CSV.read_bytes()).hexdigest()[:12]
+        cache_file = CACHE_DIR / f"faq-embeddings-{file_hash}.npy"
+
+        # CPU works on every laptop (Mac GPU support can crash on older macOS)
+        embedder = SentenceTransformer(EMBEDDING_MODEL, device="cpu")
+        if cache_file.exists():
+            embeddings = np.load(cache_file)
+        else:
+            print(f"Embedding {len(texts)} Q&A pairs (first run only, please wait)...")
+            embeddings = embedder.encode(texts, normalize_embeddings=True, show_progress_bar=True)
+            CACHE_DIR.mkdir(exist_ok=True)
+            for old in CACHE_DIR.glob("faq-embeddings-*.npy"):
+                old.unlink()  # embeddings of an older faq.csv are no longer needed
+            np.save(cache_file, embeddings)
+        _cache["index"] = (embedder, embeddings)
+    return _cache["index"]
 
 
-_df, _embedder, _embeddings = _load_index()
+def warm_up() -> None:
+    """Load everything now (the app calls this at start-up so the first question is fast)."""
+    _get_index()
+    _get_bm25()
 
 
 # ---------- 3a. Keyword search (BM25) ----------
@@ -94,7 +146,7 @@ _df, _embedder, _embeddings = _load_index()
 STOPWORDS = {
     "a", "an", "and", "any", "are", "at", "can", "do", "does", "for", "how", "i", "in", "is",
     "it", "me", "my", "near", "of", "on", "or", "the", "there", "to", "what", "where", "which",
-    "who", "with", "you", "your","yang", "di", "dengan", "ini", "itu", "juga", "saya", "sudah", "sama", "bagi"
+    "who", "with", "you", "your","yang", "di", "dengan", "ini", "itu", "juga", "saya", "sudah", "sama", "bagi", "bukan", "oleh", "dari"
 }
 
 
@@ -127,29 +179,64 @@ class BM25:
 
 # Keywords are matched against the QUESTION column: it holds the clinic name, city and state,
 # and is short, so a "Which clinics are in Sepang?" row isn't buried by long answers.
-_bm25 = BM25(_df["Question"].tolist())
+
+def _get_bm25() -> BM25:
+    # Keywords are matched against the QUESTION column: it holds the clinic name, city and
+    # state, and is short, so a "Which clinics are in Sepang?" row isn't buried by long answers.
+    if "bm25" not in _cache:
+        _cache["bm25"] = BM25(_get_df()["Question"].tolist())
+    return _cache["bm25"]
 
 
-# ---------- 3b. Hybrid retrieval ----------
+# ---------- 3. Hybrid retrieval ----------
 
-def retrieve(question: str, k: int = TOP_K) -> pd.DataFrame:
+def _search(query: str, k: int = TOP_K):
+    """Returns (top rows, best meaning score of ALL rows, best raw keyword score of ALL rows)."""
+    df = _get_df()
+    embedder, embeddings = _get_index()
+
     # Meaning score: cosine similarity (embeddings are normalised), roughly 0..1
-    q = _embedder.encode([question], normalize_embeddings=True)[0]
-    meaning = _embeddings @ q
+    q = embedder.encode([query], normalize_embeddings=True)[0]
+    meaning = embeddings @ q
 
     # Keyword score: scaled so the best match = 1 (all 0 if no word matches)
-    keywords = _bm25.scores(question)
-    if keywords.max() > 0:
-        keywords = keywords / keywords.max()
+    raw = _get_bm25().scores(query)
+    best_keyword = float(raw.max())
+    keywords = raw / best_keyword if best_keyword > 0 else raw
 
     score = (1 - KEYWORD_WEIGHT) * meaning + KEYWORD_WEIGHT * keywords
     top = np.argsort(-score)[:k]
-    rows = _df.iloc[top].copy()
+    rows = df.iloc[top].copy()
     rows["score"] = score[top]
-    return rows
+    return rows, float(meaning.max()), best_keyword
 
 
-# ---------- 4. Ask Gemini to answer from that context ----------
+def retrieve(question: str, k: int = TOP_K) -> pd.DataFrame:
+    return _search(question, k)[0]
+
+
+# ---------- 5. Ask Gemini to answer from that context ----------
+
+def _ask_gemini(prompt: str, api_key: str) -> str | None:
+    """Tries each model in turn. Returns the reply text, or None if every model failed."""
+    from google import genai
+    from google.genai import types
+
+    if "client" not in _cache:
+        _cache["client"] = genai.Client(api_key=api_key)
+    for model in GEMINI_MODELS:
+        try:
+            response = _cache["client"].models.generate_content(
+                model=model,
+                contents=prompt,
+                config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
+            )
+            return (response.text or "").strip() or REFUSAL
+        except Exception as error:
+            # shown in the terminal, not to the user
+            log.warning("[Gemini error] %s -> %s: %s", model, type(error).__name__, error)
+    return None
+
 
 def answer(question: str) -> tuple[str, list[str]]:
     if not question or not question.strip():
@@ -162,28 +249,15 @@ def answer(question: str) -> tuple[str, list[str]]:
     rows = retrieve(question)
     context = "\n\n".join(f"Q: {q}\nA: {a}" for q, a in zip(rows["Question"], rows["Answer"]))
     prompt = f"Context:\n{context}\n\nQuestion: {question}"
+
     # Only show sources that are nearly as relevant as the best one
     best = rows["score"].max()
     sources = rows.loc[rows["score"] >= SOURCE_CUTOFF * best, "Question"].tolist()
 
-    client = genai.Client(api_key=api_key)
-    for model in GEMINI_MODELS:
-        try:
-            response = client.models.generate_content(
-                model=model,
-                contents=prompt,
-                config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
-            )
-            reply = (response.text or "").strip() or REFUSAL
-            break  # worked, stop trying other models
-        except Exception as error:
-            # shown in the terminal, not to the user
-            print(f"[Gemini error] {model} -> {type(error).__name__}: {error}")
-    else:
-        # every model failed
+    reply = _ask_gemini(prompt, api_key)
+    if reply is None:  # every model failed
         return "Sorry, the limit is reached or the service is busy. Please try again in a moment.", []
 
     if reply == REFUSAL:
         sources = []  # nothing relevant was used
     return reply, sources
-
