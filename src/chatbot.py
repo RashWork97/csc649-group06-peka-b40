@@ -160,7 +160,7 @@ class BM25:
     def __init__(self, documents: list[str], k1: float = 1.5, b: float = 0.75):
         self.docs = [Counter(_tokens(d)) for d in documents]
         self.lengths = np.array([sum(d.values()) for d in self.docs], dtype=float)
-        self.avg_length = self.lengths.mean()
+        self.avg_length = max(self.lengths.mean(), 1.0)
         self.k1, self.b = k1, b
         doc_freq = Counter(word for d in self.docs for word in d)
         n = len(self.docs)
