@@ -144,9 +144,9 @@ def retrieve(question: str, k: int = TOP_K) -> pd.DataFrame:
 
     score = (1 - KEYWORD_WEIGHT) * meaning + KEYWORD_WEIGHT * keywords
     top = np.argsort(-score)[:k]
-    rows = _df.iloc[top].copy()
+    rows = df.iloc[top].copy()
     rows["score"] = score[top]
-    return rows
+    return rows, float(meaning.max()), best_keyword
 
 
 # ---------- 4. Ask Gemini to answer from that context ----------
