@@ -72,7 +72,38 @@ _cache: dict = {}
 
 def _get_df() -> pd.DataFrame:
     if "df" not in _cache:
-        _cache["df"] = pd.read_csv(FAQ_CSV)
+
+        if not FAQ_CSV.exists():
+            raise FileNotFoundError(
+                f"FAQ dataset not found: {FAQ_CSV}"
+            )
+
+        df = pd.read_csv(FAQ_CSV)
+
+        required = {"Question", "Answer"}
+
+        if not required.issubset(df.columns):
+            raise ValueError(
+                "FAQ CSV must contain Question and Answer columns."
+            )
+
+        df = df.dropna(subset=["Question", "Answer"]).copy()
+
+        df["Question"] = df["Question"].astype(str).str.strip()
+        df["Answer"] = df["Answer"].astype(str).str.strip()
+
+        df = df[
+            (df["Question"] != "") &
+            (df["Answer"] != "")
+        ]
+
+        df = df.drop_duplicates(subset=["Question"])
+
+        if df.empty:
+            raise ValueError("FAQ dataset contains no valid records.")
+
+        _cache["df"] = df.reset_index(drop=True)
+
     return _cache["df"]
 
 # ---------- 2. Embeddings (heavy, cached on disk) ----------
@@ -129,7 +160,7 @@ class BM25:
     def __init__(self, documents: list[str], k1: float = 1.5, b: float = 0.75):
         self.docs = [Counter(_tokens(d)) for d in documents]
         self.lengths = np.array([sum(d.values()) for d in self.docs], dtype=float)
-        self.avg_length = self.lengths.mean()
+        self.avg_length = max(self.lengths.mean(), 1.0)
         self.k1, self.b = k1, b
         doc_freq = Counter(word for d in self.docs for word in d)
         n = len(self.docs)
@@ -207,9 +238,54 @@ def _ask_gemini(prompt: str, api_key: str) -> str | None:
     return None
 
 
+# ---------- Greetings, thanks and goodbye (no search, no Gemini call) ----------
+
+GREETING_REPLY = (
+    "Hello! I'm the B40 Health Assistant. I can help you find PeKa B40 panel clinics "
+    "(address, phone number, map) and explain PeKa Sihat and Skim Perubatan MADANI. "
+    "What would you like to know?"
+)
+THANKS_REPLY = (
+    "You're welcome! I'm glad I could help. Ask me anything else about PeKa B40 clinics "
+    "or the health programmes."
+)
+BYE_REPLY = "Goodbye! Take care and stay healthy."
+
+GREETING_WORDS = {
+    "hi", "hai", "hello", "hey", "salam", "assalamualaikum", "good", "morning", "afternoon",
+    "evening", "selamat", "pagi", "petang", "malam", "there",
+}
+BYE_WORDS = {"bye", "goodbye", "see", "you", "later", "selamat", "tinggal", "jumpa", "lagi"}
+THANKS_WORDS = {"thanks", "thank", "thx", "tq", "ty", "terima", "kasih"}
+# a message is "thanks" only if EVERY word is one of these (so "thanks but the number is wrong" is not)
+THANKS_ALLOWED = THANKS_WORDS | {
+    "you", "so", "much", "very", "a", "lot", "really", "that", "was", "it", "is", "for",
+    "your", "help", "helpful", "great", "awesome", "good", "nice", "perfect", "excellent",
+    "bagus", "banyak", "mantap", "terbaik", "hebat",
+}
+
+
+def _small_talk(question: str) -> str | None:
+    """Returns a ready-made reply for hello / thanks / bye, or None for a real question."""
+    words = re.findall(r"[a-z0-9']+", question.lower())
+    if not words:
+        return None
+    if all(w in GREETING_WORDS for w in words):
+        return GREETING_REPLY
+    if all(w in BYE_WORDS for w in words):
+        return BYE_REPLY
+    if set(words) & THANKS_WORDS and all(w in THANKS_ALLOWED for w in words):
+        return THANKS_REPLY
+    return None
+
+
 def answer(question: str) -> tuple[str, list[str]]:
     if not question or not question.strip():
         return "Please type a question, e.g. \"Which PeKa B40 clinics are in Shah Alam?\"", []
+
+    reply = _small_talk(question)  # hello / thanks / bye: fixed reply, no search, no Gemini
+    if reply:
+        return reply, []
 
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
