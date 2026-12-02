@@ -35,6 +35,55 @@ def build_demo(respond):
         with gr.Column(visible=False) as about_page:
             gr.Markdown(
             "# About PeKa B40\n"
+                        "PeKa B40 (Skim Peduli Kesihatan untuk Kumpulan B40) ialah satu inisiatif Kementerian Kesihatan Malaysia (KKM) yang diperkenalkan untuk meningkatkan akses golongan berpendapatan rendah (B40) kepada penjagaan kesihatan, terutamanya dari aspek pengesanan awal penyakit tidak berjangkit (NCD).\n\n"
+            "**Kelayakan:**\n\n"
+            " - Warganegara Malaysia\n"
+            " - Berumur 40 tahun dan ke atas\n"
+            " - Penerima Sumbangan Tunai Rahmah (STR) atau pasangan mereka\n"
+            " - GOSG Infographic PeKa B40\n\n"
+
+            "**Manfaat Skim PeKa B40**\n\n"
+
+            "**Manfaat 1: Saringan kesihatan percuma**\n\n"
+            "Saringan kesihatan percuma di klinik swasta berdaftar dengan PeKa B40 yang merangkumi:\n\n"
+            " - Pengambilan sejarah kesihatan termasuk faktor risiko kesihatan\n"
+            " - Saringan kesihatan mental\n"
+            " - Pemeriksaan fizikal\n"
+            " - Pemeriksaan klinikal payudara untuk penerima wanita, dan pemeriksaan klinikal prostat untuk penerima lelaki yang berisiko\n"
+            " - Ujian darah dan ujian air kencing\n\n"
+
+            "**Manfaat 2: Bantuan alat perubatan sehingga RM20,000**\n\n"
+            "Manfaat ini melibatkan bantuan alat perubatan yang tidak diberikan subsidi oleh hospital KKM.\n\n"
+            "Antara alat bantuan perubatan termasuk:\n\n"
+            " - Stent untuk jantung\n"
+            " - Alat sendi tiruan\n"
+            " - Alat bantuan pendengaran\n"
+            " - Perentak jantung\n"
+            " - Prostesis dan implan untuk tulang belakang\n"
+            " - Prostesis dan ortosis tulang anggota\n"
+            " - Kanta mata intraokular\n"
+            " - Alat terapi pernafasan dan oxygen concentrator\n"
+            " - Bantuan sokongan nutrisi\n"
+            " - Kerusi roda\n\n"
+
+            "Saringan kesihatan (Manfaat 1) perlu dilakukan terlebih dahulu untuk mendapatkan manfaat ini.\n\n"
+
+            "**Manfaat 3: Insentif melengkapkan rawatan kanser sebanyak RM1,000**\n\n"
+            "Insentif ini diberikan kepada pesakit kanser dari kalangan B40 dan dipecahkan kepada dua kali pembayaran:\n\n"
+            " - RM300 dibayar setelah penerima memulakan rawatan kanser\n"
+            " - RM700 dibayar setelah melengkapkan rawatan kanser\n\n"
+
+            "Pesakit perlu melengkapkan saringan kesihatan (Manfaat 1) terlebih dahulu dan kelayakan Manfaat 3 ini perlu disahkan doktor atau pakar perubatan KKM.\n\n"
+
+            "**Manfaat 4: Insentif tambang pengangkutan**\n\n"
+            "Penerima Manfaat 2 (bantuan alat perubatan) atau/dan Manfaat 3 (insentif melengkapkan rawatan kanser) sahaja akan mendapat manfaat tambang pengangkutan ini.\n\n"
+
+            "Had maksimum bantuan yang boleh diterima:\n\n"
+            " - RM500 untuk Semenanjung Malaysia\n"
+            " - RM1,000 untuk Sabah/Sarawak/Labuan\n\n"
+
+            "Jumlah insentif tambang tertakluk kepada jarak antara hospital dan rumah penerima dan pada kadar yang telah ditetapkan."
+
 )
 
 
