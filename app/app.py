@@ -23,7 +23,7 @@ def respond(message, history):
     reply, sources = answer(message)
     if not sources:
         return reply
-    return reply + "\n\n**Sources:**\n" + "\n".join(f"- {s}" for s in sources)
+    return reply #+ "\n\n**Sources:**\n" + "\n".join(f"- {s}" for s in sources)
 
 
 #gr.ChatInterface(
