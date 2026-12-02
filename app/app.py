@@ -14,6 +14,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 import gradio as gr
 
 from src.chatbot import answer
+from ui.styles import CUSTOM_CSS, THEME
 
 
 def respond(message, history):
@@ -25,9 +26,10 @@ def respond(message, history):
 
 gr.ChatInterface(
     fn=respond,
-    title="B40 Health Assistant",
+    title="PeKa B40 Health Assistant",
     description=(
+        "*(Skim Peduli Kesihatan untuk Kumpulan B40)*\n"
         "Find PeKa B40 panel clinics across Malaysia (address, phone number, map) "
         "and get answers about the PeKa Sihat and Skim Perubatan MADANI programmes."
     ),
-).launch()
+).launch(theme=THEME, css=CUSTOM_CSS)
