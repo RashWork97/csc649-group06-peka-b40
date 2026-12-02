@@ -3,7 +3,6 @@
 import gradio as gr
 
 from ui.branding import LOGO_PATH
-
 def build_demo(respond):
     with gr.Blocks(title="PeKa B40 Health Assistant") as demo:
 
@@ -22,7 +21,16 @@ def build_demo(respond):
                 "Sihat and Skim Perubatan MADANI: who can join, what is covered "
                 "and how to apply."
             )
-            gr.ChatInterface(fn=respond)
+            gr.ChatInterface(
+                fn=respond,
+                textbox=gr.Textbox(
+                    placeholder="Ask about PeKa B40 or panel clinics...",
+                    container=False,
+                    show_label=False,
+                    submit_btn=True,
+                    elem_id="chat-input",
+                ),
+)
 
         with gr.Column(visible=False) as about_page:
             gr.Markdown(
