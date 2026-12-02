@@ -72,7 +72,38 @@ _cache: dict = {}
 
 def _get_df() -> pd.DataFrame:
     if "df" not in _cache:
-        _cache["df"] = pd.read_csv(FAQ_CSV)
+
+        if not FAQ_CSV.exists():
+            raise FileNotFoundError(
+                f"FAQ dataset not found: {FAQ_CSV}"
+            )
+
+        df = pd.read_csv(FAQ_CSV)
+
+        required = {"Question", "Answer"}
+
+        if not required.issubset(df.columns):
+            raise ValueError(
+                "FAQ CSV must contain Question and Answer columns."
+            )
+
+        df = df.dropna(subset=["Question", "Answer"]).copy()
+
+        df["Question"] = df["Question"].astype(str).str.strip()
+        df["Answer"] = df["Answer"].astype(str).str.strip()
+
+        df = df[
+            (df["Question"] != "") &
+            (df["Answer"] != "")
+        ]
+
+        df = df.drop_duplicates(subset=["Question"])
+
+        if df.empty:
+            raise ValueError("FAQ dataset contains no valid records.")
+
+        _cache["df"] = df.reset_index(drop=True)
+
     return _cache["df"]
 
 # ---------- 2. Embeddings (heavy, cached on disk) ----------
@@ -129,7 +160,7 @@ class BM25:
     def __init__(self, documents: list[str], k1: float = 1.5, b: float = 0.75):
         self.docs = [Counter(_tokens(d)) for d in documents]
         self.lengths = np.array([sum(d.values()) for d in self.docs], dtype=float)
-        self.avg_length = self.lengths.mean()
+        self.avg_length = max(self.lengths.mean(), 1.0)
         self.k1, self.b = k1, b
         doc_freq = Counter(word for d in self.docs for word in d)
         n = len(self.docs)
