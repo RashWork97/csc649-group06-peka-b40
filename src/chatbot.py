@@ -51,11 +51,15 @@ TOP_K = 5  # how many Q&As to give Gemini as context
 KEYWORD_WEIGHT = 0.5  # 0 = meaning only, 1 = keywords only
 SOURCE_CUTOFF = 0.75  # only show sources scoring at least 75% of the best match
 
+MAX_HISTORY_TURNS = 6  # last 3 user + 3 bot messages are given to Gemini
+FOLLOW_UP_MAX_WORDS = 4  # questions this short are joined to the previous question
+
 REFUSAL = "I am unable to provide the answer at this time, it is beyond my knowledge."
 
 SYSTEM_PROMPT = f"""You are a helpful chatbot about {DOMAIN}.
-Answer the user's question using ONLY the Q&A context you are given.
-If the answer is not in the context, reply with exactly:
+Answer the user's question using ONLY the facts in the Q&A Context (or in your own earlier answers in the conversation).
+Use the conversation so far to understand follow-up questions such as "what is its phone number?" or "how about Sabah?".
+If the answer is not available, reply with exactly:
 "{REFUSAL}"
 Do not make up clinics, addresses, phone numbers or opening hours.
 Keep answers short and helpful. Include the phone number and Google Maps link when you mention a clinic."""
@@ -188,6 +192,49 @@ def _get_bm25() -> BM25:
     return _cache["bm25"]
 
 
+# ---------- 3b. Cleaning the question for searching (typos, Malay, follow-ups) ----------
+def _retrieval_query(question: str, turns: list[tuple[str, str]]) -> str:
+    """A very short follow-up ("how about Sabah?") is joined to the previous user question."""
+    last_user = next((text for role, text in reversed(turns) if role == "user"), None)
+    if last_user and len(_tokens(question)) <= FOLLOW_UP_MAX_WORDS:
+        return f"{last_user} {question}"
+    return question
+
+
+# ---------- 3c. Chat history, small talk and sentiment ----------
+
+def _history_to_turns(history) -> list[tuple[str, str]]:
+    """Accepts Gradio history (list of {"role","content"} dicts, or [user, bot] pairs)."""
+
+    def clean(content) -> str:
+        if isinstance(content, list):  # multimodal content: keep the text parts
+            content = " ".join(c.get("text", "") if isinstance(c, dict) else str(c) for c in content)
+        if not isinstance(content, str):
+            return ""
+        # the app adds "**Sources:** ..." under answers; it is not part of what the bot said
+        return re.split(r"\n+\*\*Sources:\*\*", content)[0].strip()
+
+    turns: list[tuple[str, str]] = []
+    for item in history or []:
+        if isinstance(item, dict):
+            role, text = item.get("role"), clean(item.get("content"))
+            if role in ("user", "assistant") and text:
+                turns.append((role, text))
+        elif isinstance(item, (list, tuple)) and len(item) == 2:
+            user, bot = clean(item[0]), clean(item[1])
+            if user:
+                turns.append(("user", user))
+            if bot:
+                turns.append(("assistant", bot))
+    return turns[-MAX_HISTORY_TURNS:]
+
+
+def _format_history(turns: list[tuple[str, str]]) -> str:
+    return "\n".join(
+        f"{'User' if role == 'user' else 'Assistant'}: {text[:500]}" for role, text in turns
+    )
+
+
 # ---------- 3. Hybrid retrieval ----------
 
 def _search(query: str, k: int = TOP_K):
@@ -279,7 +326,7 @@ def _small_talk(question: str) -> str | None:
     return None
 
 
-def answer(question: str) -> tuple[str, list[str]]:
+def answer(question: str, history=None) -> tuple[str, list[str]]:
     if not question or not question.strip():
         return "Please type a question, e.g. \"Which PeKa B40 clinics are in Shah Alam?\"", []
 
@@ -291,9 +338,17 @@ def answer(question: str) -> tuple[str, list[str]]:
     if not api_key:
         return "The chatbot is not set up yet: GEMINI_API_KEY is missing from the .env file.", []
 
-    rows = retrieve(question)
+    turns = _history_to_turns(history)  # the last 6 chat messages
+
+    # a short follow-up ("how about Sabah?") is joined to the previous question for the search
+    rows = retrieve(_retrieval_query(question, turns))
     context = "\n\n".join(f"Q: {q}\nA: {a}" for q, a in zip(rows["Question"], rows["Answer"]))
-    prompt = f"Context:\n{context}\n\nQuestion: {question}"
+    parts = []
+    if turns:
+        parts.append(f"Conversation so far:\n{_format_history(turns)}")
+    parts.append(f"Context:\n{context}")
+    parts.append(f"Question: {question}")
+    prompt = "\n\n".join(parts)
 
     # Only show sources that are nearly as relevant as the best one
     best = rows["score"].max()
