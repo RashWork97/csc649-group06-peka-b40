@@ -248,17 +248,79 @@ def _ask_gemini(prompt: str, api_key: str) -> str | None:
     return None
 
 
-def answer(question: str) -> tuple[str, list[str]]:
+# ----------6. Greetings, thanks and goodbye (no search, no Gemini call) ----------
+
+GREETING_REPLY = (
+    "Hello! I'm the B40 Health Assistant. I can help you find PeKa B40 panel clinics "
+    "(address, phone number, map) and explain PeKa Sihat and Skim Perubatan MADANI. "
+    "What would you like to know?"
+    "<br><br>"
+    
+    "Hi! Saya ialah Pembantu Kesihatan B40. Saya boleh membantu anda mencari klinik panel PeKa B40 "
+    "(alamat, nombor telefon, peta) dan menerangkan tentang PeKa Sihat serta Skim Perubatan MADANI. "
+    "Apakah yang ingin anda ketahui?"
+)
+THANKS_REPLY = (
+    "You're welcome! I'm glad I could help. Ask me anything else about PeKa B40 clinics "
+    "or the health programmes."
+    "<br><br>"
+    
+    "Sama-sama! Saya gembira dapat membantu anda. Tanyakan kepada saya apa-apa soalan lain "
+    "berkaitan klinik PeKa B40 atau program kesihatan."
+)
+BYE_REPLY = "Goodbye! Take care and stay healthy. <br><br>Selamat tinggal! Jaga diri dan kekal sihat."
+    
+GREETING_WORDS = {
+    "hi", "hai", "hello", "hey", "salam", "assalamualaikum", "good", "morning", "afternoon",
+    "evening", "selamat", "pagi", "petang", "malam", "there",
+}
+BYE_WORDS = {"bye", "goodbye", "see", "you", "later", "selamat", "tinggal", "jumpa", "lagi"}
+THANKS_WORDS = {"thanks", "thank", "thx", "tq", "ty", "terima", "kasih"}
+# a message is "thanks" only if EVERY word is one of these (so "thanks but the number is wrong" is not)
+THANKS_ALLOWED = THANKS_WORDS | {
+    "you", "so", "much", "very", "a", "lot", "really", "that", "was", "it", "is", "for",
+    "your", "help", "helpful", "great", "awesome", "good", "nice", "perfect", "excellent",
+    "bagus", "banyak", "mantap", "terbaik", "hebat",
+}
+
+
+def _small_talk(question: str) -> str | None:
+    """Returns a ready-made reply for hello / thanks / bye, or None for a real question."""
+    words = re.findall(r"[a-z0-9']+", question.lower())
+    if not words:
+        return None
+    if all(w in GREETING_WORDS for w in words):
+        return GREETING_REPLY
+    if all(w in BYE_WORDS for w in words):
+        return BYE_REPLY
+    if set(words) & THANKS_WORDS and all(w in THANKS_ALLOWED for w in words):
+        return THANKS_REPLY
+    return None
+
+
+def answer(question: str, history=None) -> tuple[str, list[str]]:
     if not question or not question.strip():
         return "Please type a question, e.g. \"Which PeKa B40 clinics are in Shah Alam?\"", []
+
+    reply = _small_talk(question)  # hello / thanks / bye: fixed reply, no search, no Gemini
+    if reply:
+        return reply, []
 
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         return "The chatbot is not set up yet: GEMINI_API_KEY is missing from the .env file.", []
 
-    rows = retrieve(question)
+    turns = _history_to_turns(history)  # the last 6 chat messages
+
+    # a short follow-up ("how about Sabah?") is joined to the previous question for the search
+    rows = retrieve(_retrieval_query(question, turns))
     context = "\n\n".join(f"Q: {q}\nA: {a}" for q, a in zip(rows["Question"], rows["Answer"]))
-    prompt = f"Context:\n{context}\n\nQuestion: {question}"
+    parts = []
+    if turns:
+        parts.append(f"Conversation so far:\n{_format_history(turns)}")
+    parts.append(f"Context:\n{context}")
+    parts.append(f"Question: {question}")
+    prompt = "\n\n".join(parts)
 
     # Only show sources that are nearly as relevant as the best one
     best = rows["score"].max()
