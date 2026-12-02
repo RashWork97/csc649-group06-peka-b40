@@ -144,9 +144,19 @@ def warm_up() -> None:
 # ---------- 3a. Keyword search (BM25) ----------
 # Words that appear everywhere don't help find the right row
 STOPWORDS = {
-    "a", "an", "and", "any", "are", "at", "can", "do", "does", "for", "how", "i", "in", "is",
-    "it", "me", "my", "near", "of", "on", "or", "the", "there", "to", "what", "where", "which",
-    "who", "with", "you", "your","yang", "di", "dengan", "ini", "itu", "juga", "saya", "sudah", "sama", "bagi", "bukan", "oleh", "dari"
+    # English stopwords
+    "a", "an", "and", "any", "are", "at", "can", "do", "does",
+    "for", "how", "i", "in", "is", "it", "me", "my", "near",
+    "of", "on", "or", "the", "there", "to", "what", "where",
+    "which", "who", "with", "you", "your",
+
+    # Malay stopwords
+    "yang", "di", "dengan", "ini", "itu", "juga", "saya",
+    "sudah", "sama", "bagi", "bukan", "oleh", "dari",
+    "dan", "atau", "untuk", "ke", "daripada", "pada",
+    "adalah", "akan", "telah", "tidak", "ada", "apa",
+    "siapa", "mana", "berapa", "bagaimana", "boleh",
+    "sila", "kami", "kita", "mereka", "dia", "nya"
 }
 
 
