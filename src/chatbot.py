@@ -328,7 +328,7 @@ def answer(question: str, history=None) -> tuple[str, list[str]]:
 
     reply = _ask_gemini(prompt, api_key)
     if reply is None:  # every model failed
-        return "Sorry, the limit is reached or the service is busy. Please try again in a moment.", []
+        return "Sorry, the limit is reached or the service is busy. Please try again in a moment. <br><br>Maaf, had penggunaan telah dicapai atau perkhidmatan sedang sibuk. Sila cuba sebentar lagi.", []
 
     if reply == REFUSAL:
         sources = []  # nothing relevant was used
