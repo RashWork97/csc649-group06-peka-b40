@@ -47,6 +47,7 @@ EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
 # retires an old version (gemini-2.5-flash from the slides is no longer given to new keys).
 GEMINI_MODELS = ["gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.1-flash-lite"]
 EMBED_MAX_SEQ_LEN = 128  # tokens per row; lower (e.g. 96) = faster, but more text is cut off
+EMBED_CHUNK_SIZE = 500  # rows per progress update (the loading page moves every 500 rows)
 EMBED_BATCH_SIZE = 64  # rows embedded at once; bigger is usually faster (use less if RAM is tight)
 TOP_K = 5  # how many Q&As to give Gemini as context
 KEYWORD_WEIGHT = 0.5  # 0 = meaning only, 1 = keywords only
@@ -119,6 +120,9 @@ log = logging.getLogger("chatbot")
 # ---------- 1 + 2. Load the Q&A data and embed it (cached) ----------
 
 _cache: dict = {}
+
+# Progress info the web page reads to show a loading screen
+STATUS: dict = {"ready": False, "message": "Starting...", "done": 0, "total": 0, "error": None}
 
 # ---------- 1. Load the Q&A data (light) ----------
 
@@ -195,12 +199,15 @@ def _get_index():
         if missing:
             print(f"Embedding {len(missing)} new Q&A pairs ({len(texts) - len(missing)} cached)...")
             new_keys = list(missing)
-            new_vectors = embedder.encode(
-                [missing[k] for k in new_keys],
-                batch_size=EMBED_BATCH_SIZE,
-                normalize_embeddings=True,
-                show_progress_bar=True,
-            )
+            STATUS.update(message="Embedding Q&A pairs (first run only, this can take a few minutes)...",
+                          done=0, total=len(new_keys))
+            chunks = []
+            for start in range(0, len(new_keys), EMBED_CHUNK_SIZE):
+                batch = [missing[k] for k in new_keys[start:start + EMBED_CHUNK_SIZE]]
+                chunks.append(embedder.encode(batch, batch_size=EMBED_BATCH_SIZE, normalize_embeddings=True))
+                STATUS["done"] = min(start + EMBED_CHUNK_SIZE, len(new_keys))
+                print(f"  embedded {STATUS['done']}/{STATUS['total']}")
+            new_vectors = np.vstack(chunks)
             store.update(zip(new_keys, new_vectors))
             store = {k: store[k] for k in dict.fromkeys(keys)}  # drop rows no longer in the CSVs
             CACHE_DIR.mkdir(exist_ok=True)
@@ -217,8 +224,15 @@ def _get_index():
 
 def warm_up() -> None:
     """Load everything now (the app calls this at start-up so the first question is fast)."""
-    _get_index()
-    _get_bm25()
+    try:
+        STATUS.update(ready=False, error=None, message="Loading data and model...")
+        _get_index()
+        STATUS.update(message="Building keyword index...", done=0, total=0)
+        _get_bm25()
+        STATUS.update(ready=True, message="Ready")
+    except Exception as error:
+        STATUS.update(error=str(error), message="Start-up failed")
+        raise
 
 
 # ---------- 3a. Keyword search (BM25) ----------
@@ -513,8 +527,8 @@ def answer(question: str, history=None) -> tuple[str, list[str]]:
 
     if greeting in malay_greetings:
         return (
-            GREETING_REPLY,
-            []
+           GREETING_REPLY,
+           []
         )
 
     reply = _small_talk(question)  # hello / thanks / bye: fixed reply, no search, no Gemini
