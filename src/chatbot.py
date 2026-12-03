@@ -462,15 +462,13 @@ def answer(question: str, history=None) -> tuple[str, list[str]]:
 
     if greeting in english_greetings:
         return (
-            "Hello! Welcome to B40 Health Assistant. "
-            "How can I help you today?",
+            GREETING_REPLY,
             []
         )
 
     if greeting in malay_greetings:
         return (
-            "Hai! Selamat datang ke B40 Health Assistant. "
-            "Bagaimana saya boleh membantu anda hari ini?",
+            GREETING_REPLY,
             []
         )
 
