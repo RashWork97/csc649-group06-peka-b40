@@ -19,6 +19,7 @@ How it works (RAG):
     4. Give those Q&As to Gemini as context and ask it to answer using ONLY them
 """
 
+import difflib
 import hashlib
 import logging
 import math
@@ -193,6 +194,58 @@ def _get_bm25() -> BM25:
 
 
 # ---------- 3b. Cleaning the question for searching (typos, Malay, follow-ups) ----------
+# Common Malay words -> English words the dataset uses. The Malay word is KEPT and the English
+# one is ADDED, so names like "Negeri Sembilan" or "Bandar Baru Bangi" still match.
+MALAY_TO_ENGLISH = {
+    "mana": "where", "dimana": "where", "kat": "in", "di": "in", "dekat": "near",
+    "berdekatan": "near", "nombor": "number", "telefon": "phone", "tel": "phone",
+    "alamat": "address", "berapa": "how many", "bilangan": "number", "jumlah": "total",
+    "negeri": "state", "bandar": "city", "layak": "eligible", "kelayakan": "eligibility",
+    "syarat": "criteria", "mohon": "apply", "memohon": "apply", "permohonan": "application",
+    "daftar": "register", "bagaimana": "how", "macam": "how", "apa": "what",
+    "faedah": "benefit", "manfaat": "benefit", "percuma": "free", "bayaran": "fee",
+    "kos": "cost", "klinik": "clinic", "kesihatan": "health", "doktor": "doctor",
+    "buka": "open", "waktu": "hours", "masa": "hours",
+}
+
+
+def _get_vocab() -> dict[str, list[str]]:
+    """All words in the dataset, grouped by first letter (used to fix typos)."""
+    if "vocab" not in _cache:
+        df = _get_df()
+        words = set(re.findall(r"[a-z]{4,}", " ".join(df["Question"]).lower()))
+        words |= set(re.findall(r"[a-z]{4,}", " ".join(df["Answer"]).lower()))
+        by_letter: dict[str, list[str]] = {}
+        for w in sorted(words):
+            by_letter.setdefault(w[0], []).append(w)
+        _cache["vocab"] = by_letter
+    return _cache["vocab"]
+
+
+def normalise_query(text: str) -> str:
+    """Used only for SEARCHING (Gemini still receives the user's original words)."""
+    vocab = _get_vocab()
+    out = []
+    for word in re.findall(r"[a-z0-9]+", text.lower()):
+        # Typo fix: unknown word that is very close to a known one ("sepng" -> "sepang").
+        # Kept strict on purpose, so real words ("near", "halal") are not changed by mistake:
+        # only words of 5+ letters, a very close match, and never a SHORTER word.
+        if len(word) >= 5 and word.isalpha() and word not in MALAY_TO_ENGLISH:
+            candidates = vocab.get(word[0], [])
+            if word not in candidates:
+                if word.endswith("s") and word[:-1] in candidates:  # "kliniks" -> "klinik"
+                    word = word[:-1]
+                else:
+                    close = difflib.get_close_matches(word, candidates, n=3, cutoff=0.85)
+                    close = [c for c in close if len(c) >= len(word)]
+                    if close:
+                        word = close[0]
+        out.append(word)
+        if word in MALAY_TO_ENGLISH:
+            out.append(MALAY_TO_ENGLISH[word])
+    return " ".join(out)
+
+
 def _retrieval_query(question: str, turns: list[tuple[str, str]]) -> str:
     """A very short follow-up ("how about Sabah?") is joined to the previous user question."""
     last_user = next((text for role, text in reversed(turns) if role == "user"), None)
@@ -243,11 +296,11 @@ def _search(query: str, k: int = TOP_K):
     embedder, embeddings = _get_index()
 
     # Meaning score: cosine similarity (embeddings are normalised), roughly 0..1
-    q = embedder.encode([query], normalize_embeddings=True)[0]
+    q = embedder.encode([normalise_query(query)], normalize_embeddings=True)[0]
     meaning = embeddings @ q
 
     # Keyword score: scaled so the best match = 1 (all 0 if no word matches)
-    raw = _get_bm25().scores(query)
+    raw = _get_bm25().scores(normalise_query(query))
     best_keyword = float(raw.max())
     keywords = raw / best_keyword if best_keyword > 0 else raw
 
