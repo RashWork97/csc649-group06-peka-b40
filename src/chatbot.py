@@ -9,7 +9,7 @@ The app (app/app.py) depends on it.
         sources : list[str]  the Q&A questions used to make the answer
 
 How it works (RAG):
-    1. Load data/faq.csv (Question, Answer)
+    1. Load data/faq.csv and data/faq_ms.csv (Question, Answer)
     2. Turn every Q&A into an embedding (a list of numbers) - done once, then cached
     3. For each user question, find the TOP_K best Q&As using HYBRID search:
          - meaning score  : embeddings (understands "doctor" ~ "clinic")
@@ -31,19 +31,17 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
-from sentence_transformers import SentenceTransformer
 
 ROOT = Path(__file__).resolve().parent.parent
 FAQ_CSV = ROOT / "data" / "faq.csv"
+FAQ_CSV_MS = ROOT / "data" / "faq_ms.csv"
 CACHE_DIR = ROOT / ".cache"  # ignored by git
 
 DOMAIN = (
     "PeKa B40 panel clinics in Malaysia, and the government health programmes "
     "PeKa Sihat (PeKa B40) and Skim Perubatan MADANI"
 )
-EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
 # Tried in order: if one model is busy (503) or over its limit (429), the next one is used.
 # "latest" aliases always point to the newest model, so the code doesn't break when Google
 # retires an old version (gemini-2.5-flash from the slides is no longer given to new keys).
@@ -57,13 +55,60 @@ FOLLOW_UP_MAX_WORDS = 4  # questions this short are joined to the previous quest
 
 REFUSAL = "I am unable to provide the answer at this time, it is beyond my knowledge."
 
-SYSTEM_PROMPT = f"""You are a helpful chatbot about {DOMAIN}.
-Answer the user's question using ONLY the facts in the Q&A Context (or in your own earlier answers in the conversation).
-Use the conversation so far to understand follow-up questions such as "what is its phone number?" or "how about Sabah?".
-If the answer is not available, reply with exactly:
+REFUSAL_MS = (
+    "Maaf, saya tidak dapat memberikan jawapan buat "
+    "masa ini kerana ia di luar pengetahuan saya."
+)
+
+
+# ---------- Bilingual System Prompt ----------
+
+SYSTEM_PROMPT = f"""
+You are a helpful bilingual chatbot about {DOMAIN}.
+
+You support English and Malaysian Bahasa Melayu.
+
+Answer the user's question using ONLY the Q&A
+context provided to you.
+
+LANGUAGE RULES:
+
+- If the user asks in English, answer in English.
+- If the user asks in Bahasa Melayu, answer in
+  natural Malaysian Bahasa Melayu.
+- Understand casual Malaysian Malay and common
+  abbreviations.
+- For mixed English and Malay questions, respond
+  using the dominant language of the question.
+- Do not use Indonesian vocabulary.
+- The language of the retrieved context must not
+  determine the language of the final answer.
+
+IMPORTANT RULES:
+
+- Do not invent information.
+- Preserve official programme names.
+- Preserve clinic names, addresses and phone numbers.
+- Preserve Google Maps links.
+- Do not provide medical diagnosis or medical advice.
+- Do not invent clinic opening hours.
+- Do not use knowledge outside the provided context.
+
+If the answer is not available in the context,
+reply with exactly one of the following messages,
+depending on the user's language.
+
+English:
 "{REFUSAL}"
-Do not make up clinics, addresses, phone numbers or opening hours.
-Keep answers short and helpful. Include the phone number and Google Maps link when you mention a clinic."""
+
+Bahasa Melayu:
+"{REFUSAL_MS}"
+
+Keep answers short, clear and helpful.
+
+Include clinic phone numbers and Google Maps links
+when they are available in the provided context.
+"""
 
 load_dotenv(ROOT / ".env")
 log = logging.getLogger("chatbot")
@@ -77,38 +122,21 @@ _cache: dict = {}
 
 def _get_df() -> pd.DataFrame:
     if "df" not in _cache:
-
-        if not FAQ_CSV.exists():
-            raise FileNotFoundError(
-                f"FAQ dataset not found: {FAQ_CSV}"
-            )
-
-        df = pd.read_csv(FAQ_CSV)
-
-        required = {"Question", "Answer"}
-
-        if not required.issubset(df.columns):
-            raise ValueError(
-                "FAQ CSV must contain Question and Answer columns."
-            )
-
-        df = df.dropna(subset=["Question", "Answer"]).copy()
-
-        df["Question"] = df["Question"].astype(str).str.strip()
-        df["Answer"] = df["Answer"].astype(str).str.strip()
-
-        df = df[
-            (df["Question"] != "") &
-            (df["Answer"] != "")
-        ]
-
-        df = df.drop_duplicates(subset=["Question"])
-
+        datasets = []
+        for path in (FAQ_CSV, FAQ_CSV_MS):
+            df = pd.read_csv(path)
+            if not {"Question", "Answer"}.issubset(df.columns):
+                raise ValueError(f"Missing Question or Answer columns: {path}")
+            datasets.append(df)
+            print(f"{path.name}: {len(df)} Q&A pairs")
+        df = pd.concat(datasets, ignore_index=True).dropna(subset=["Question", "Answer"]).copy()
+        for column in ("Question", "Answer"):
+            df[column] = df[column].astype(str).str.strip()
+        df = df[(df["Question"] != "") & (df["Answer"] != "")].reset_index(drop=True)
         if df.empty:
-            raise ValueError("FAQ dataset contains no valid records.")
-
-        _cache["df"] = df.reset_index(drop=True)
-
+            raise ValueError("The combined dataset is empty.")
+        _cache["df"] = df
+        print(f"Total valid Q&A pairs: {len(df)}")
     return _cache["df"]
 
 # ---------- 2. Embeddings (heavy, cached on disk) ----------
@@ -121,20 +149,22 @@ def _get_index():
         df = _get_df()
         texts = (df["Question"] + " " + df["Answer"]).tolist()
 
-        # Re-use saved embeddings if faq.csv hasn't changed (saves ~1 minute per start)
-        file_hash = hashlib.md5(FAQ_CSV.read_bytes()).hexdigest()[:12]
-        cache_file = CACHE_DIR / f"faq-embeddings-{file_hash}.npy"
-
-        # CPU works on every laptop (Mac GPU support can crash on older macOS)
+        # Cache depends on both datasets and the embedding model.
+        file_hash = hashlib.md5(
+            FAQ_CSV.read_bytes() + FAQ_CSV_MS.read_bytes() + EMBEDDING_MODEL.encode()
+        ).hexdigest()[:12]
+        cache_file = CACHE_DIR / f"faq-bilingual-embeddings-{file_hash}.npy"
         embedder = SentenceTransformer(EMBEDDING_MODEL, device="cpu")
+        embeddings = None
         if cache_file.exists():
-            embeddings = np.load(cache_file)
-        else:
-            print(f"Embedding {len(texts)} Q&A pairs (first run only, please wait)...")
+            cached = np.load(cache_file)
+            if cached.shape == (len(texts), embedder.get_sentence_embedding_dimension()):
+                embeddings = cached
+                print("Loading cached bilingual embeddings...")
+        if embeddings is None:
+            print(f"Embedding {len(texts)} Q&A pairs...")
             embeddings = embedder.encode(texts, normalize_embeddings=True, show_progress_bar=True)
             CACHE_DIR.mkdir(exist_ok=True)
-            for old in CACHE_DIR.glob("faq-embeddings-*.npy"):
-                old.unlink()  # embeddings of an older faq.csv are no longer needed
             np.save(cache_file, embeddings)
         _cache["index"] = (embedder, embeddings)
     return _cache["index"]
@@ -164,6 +194,12 @@ STOPWORDS = {
     "sila", "kami", "kita", "mereka", "dia", "nya"
 }
 
+STOPWORDS.update({
+    "apa", "apakah", "siapa", "siapakah", "ke", "dan", "atau",
+    "untuk", "adakah", "ada", "nak", "mahu", "kat", "mana",
+    "ialah", "adalah", "terdapat",
+})
+
 
 def _tokens(text: str) -> list[str]:
     return [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOPWORDS]
@@ -175,7 +211,7 @@ class BM25:
     def __init__(self, documents: list[str], k1: float = 1.5, b: float = 0.75):
         self.docs = [Counter(_tokens(d)) for d in documents]
         self.lengths = np.array([sum(d.values()) for d in self.docs], dtype=float)
-        self.avg_length = max(self.lengths.mean(), 1.0)
+        self.avg_length = max(float(self.lengths.mean()), 1.0)
         self.k1, self.b = k1, b
         doc_freq = Counter(word for d in self.docs for word in d)
         n = len(self.docs)
@@ -341,7 +377,9 @@ def _ask_gemini(prompt: str, api_key: str) -> str | None:
                 contents=prompt,
                 config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
             )
-            return (response.text or "").strip() or REFUSAL
+            reply = (response.text or "").strip()
+            if reply:
+                return reply
         except Exception as error:
             # shown in the terminal, not to the user
             log.warning("[Gemini error] %s -> %s: %s", model, type(error).__name__, error)
@@ -400,7 +438,41 @@ def _small_talk(question: str) -> str | None:
 
 def answer(question: str, history=None) -> tuple[str, list[str]]:
     if not question or not question.strip():
-        return "Please type a question, e.g. \"Which PeKa B40 clinics are in Shah Alam?\"", []
+        return "Please enter a question. / Sila masukkan soalan.", []
+
+    # Greeting handling (no retrieval or API call).
+    greeting = question.strip().lower()
+    greeting = re.sub(r"[!?.,]+$", "", greeting).strip()
+
+    english_greetings = {
+        "hi", "hello", "hey",
+        "good morning",
+        "good afternoon",
+        "good evening"
+    }
+
+    malay_greetings = {
+        "hai", "helo", "salam",
+        "assalamualaikum",
+        "assalamualaikum wbt",
+        "selamat pagi",
+        "selamat petang",
+        "selamat malam"
+    }
+
+    if greeting in english_greetings:
+        return (
+            "Hello! Welcome to B40 Health Assistant. "
+            "How can I help you today?",
+            []
+        )
+
+    if greeting in malay_greetings:
+        return (
+            "Hai! Selamat datang ke B40 Health Assistant. "
+            "Bagaimana saya boleh membantu anda hari ini?",
+            []
+        )
 
     reply = _small_talk(question)  # hello / thanks / bye: fixed reply, no search, no Gemini
     if reply:
@@ -430,6 +502,6 @@ def answer(question: str, history=None) -> tuple[str, list[str]]:
     if reply is None:  # every model failed
         return "Sorry, the limit is reached or the service is busy. Please try again in a moment.", []
 
-    if reply == REFUSAL:
+    if reply in (REFUSAL, REFUSAL_MS):
         sources = []  # nothing relevant was used
     return reply, sources
