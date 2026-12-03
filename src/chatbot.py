@@ -19,6 +19,7 @@ How it works (RAG):
     4. Give those Q&As to Gemini as context and ask it to answer using ONLY them
 """
 
+import difflib
 import hashlib
 import logging
 import math
@@ -51,11 +52,15 @@ TOP_K = 5  # how many Q&As to give Gemini as context
 KEYWORD_WEIGHT = 0.5  # 0 = meaning only, 1 = keywords only
 SOURCE_CUTOFF = 0.75  # only show sources scoring at least 75% of the best match
 
+MAX_HISTORY_TURNS = 6  # last 3 user + 3 bot messages are given to Gemini
+FOLLOW_UP_MAX_WORDS = 4  # questions this short are joined to the previous question
+
 REFUSAL = "I am unable to provide the answer at this time, it is beyond my knowledge."
 
 SYSTEM_PROMPT = f"""You are a helpful chatbot about {DOMAIN}.
-Answer the user's question using ONLY the Q&A context you are given.
-If the answer is not in the context, reply with exactly:
+Answer the user's question using ONLY the facts in the Q&A Context (or in your own earlier answers in the conversation).
+Use the conversation so far to understand follow-up questions such as "what is its phone number?" or "how about Sabah?".
+If the answer is not available, reply with exactly:
 "{REFUSAL}"
 Do not make up clinics, addresses, phone numbers or opening hours.
 Keep answers short and helpful. Include the phone number and Google Maps link when you mention a clinic."""
@@ -198,6 +203,101 @@ def _get_bm25() -> BM25:
     return _cache["bm25"]
 
 
+# ---------- 3b. Cleaning the question for searching (typos, Malay, follow-ups) ----------
+# Common Malay words -> English words the dataset uses. The Malay word is KEPT and the English
+# one is ADDED, so names like "Negeri Sembilan" or "Bandar Baru Bangi" still match.
+MALAY_TO_ENGLISH = {
+    "mana": "where", "dimana": "where", "kat": "in", "di": "in", "dekat": "near",
+    "berdekatan": "near", "nombor": "number", "telefon": "phone", "tel": "phone",
+    "alamat": "address", "berapa": "how many", "bilangan": "number", "jumlah": "total",
+    "negeri": "state", "bandar": "city", "layak": "eligible", "kelayakan": "eligibility",
+    "syarat": "criteria", "mohon": "apply", "memohon": "apply", "permohonan": "application",
+    "daftar": "register", "bagaimana": "how", "macam": "how", "apa": "what",
+    "faedah": "benefit", "manfaat": "benefit", "percuma": "free", "bayaran": "fee",
+    "kos": "cost", "klinik": "clinic", "kesihatan": "health", "doktor": "doctor",
+    "buka": "open", "waktu": "hours", "masa": "hours",
+}
+
+
+def _get_vocab() -> dict[str, list[str]]:
+    """All words in the dataset, grouped by first letter (used to fix typos)."""
+    if "vocab" not in _cache:
+        df = _get_df()
+        words = set(re.findall(r"[a-z]{4,}", " ".join(df["Question"]).lower()))
+        words |= set(re.findall(r"[a-z]{4,}", " ".join(df["Answer"]).lower()))
+        by_letter: dict[str, list[str]] = {}
+        for w in sorted(words):
+            by_letter.setdefault(w[0], []).append(w)
+        _cache["vocab"] = by_letter
+    return _cache["vocab"]
+
+
+def normalise_query(text: str) -> str:
+    """Used only for SEARCHING (Gemini still receives the user's original words)."""
+    vocab = _get_vocab()
+    out = []
+    for word in re.findall(r"[a-z0-9]+", text.lower()):
+        # Typo fix: unknown word that is very close to a known one ("sepng" -> "sepang").
+        # Kept strict on purpose, so real words ("near", "halal") are not changed by mistake:
+        # only words of 5+ letters, a very close match, and never a SHORTER word.
+        if len(word) >= 5 and word.isalpha() and word not in MALAY_TO_ENGLISH:
+            candidates = vocab.get(word[0], [])
+            if word not in candidates:
+                if word.endswith("s") and word[:-1] in candidates:  # "kliniks" -> "klinik"
+                    word = word[:-1]
+                else:
+                    close = difflib.get_close_matches(word, candidates, n=3, cutoff=0.85)
+                    close = [c for c in close if len(c) >= len(word)]
+                    if close:
+                        word = close[0]
+        out.append(word)
+        if word in MALAY_TO_ENGLISH:
+            out.append(MALAY_TO_ENGLISH[word])
+    return " ".join(out)
+
+
+def _retrieval_query(question: str, turns: list[tuple[str, str]]) -> str:
+    """A very short follow-up ("how about Sabah?") is joined to the previous user question."""
+    last_user = next((text for role, text in reversed(turns) if role == "user"), None)
+    if last_user and len(_tokens(question)) <= FOLLOW_UP_MAX_WORDS:
+        return f"{last_user} {question}"
+    return question
+
+
+# ---------- 3c. Chat history, small talk and sentiment ----------
+
+def _history_to_turns(history) -> list[tuple[str, str]]:
+    """Accepts Gradio history (list of {"role","content"} dicts, or [user, bot] pairs)."""
+
+    def clean(content) -> str:
+        if isinstance(content, list):  # multimodal content: keep the text parts
+            content = " ".join(c.get("text", "") if isinstance(c, dict) else str(c) for c in content)
+        if not isinstance(content, str):
+            return ""
+        # the app adds "**Sources:** ..." under answers; it is not part of what the bot said
+        return re.split(r"\n+\*\*Sources:\*\*", content)[0].strip()
+
+    turns: list[tuple[str, str]] = []
+    for item in history or []:
+        if isinstance(item, dict):
+            role, text = item.get("role"), clean(item.get("content"))
+            if role in ("user", "assistant") and text:
+                turns.append((role, text))
+        elif isinstance(item, (list, tuple)) and len(item) == 2:
+            user, bot = clean(item[0]), clean(item[1])
+            if user:
+                turns.append(("user", user))
+            if bot:
+                turns.append(("assistant", bot))
+    return turns[-MAX_HISTORY_TURNS:]
+
+
+def _format_history(turns: list[tuple[str, str]]) -> str:
+    return "\n".join(
+        f"{'User' if role == 'user' else 'Assistant'}: {text[:500]}" for role, text in turns
+    )
+
+
 # ---------- 3. Hybrid retrieval ----------
 
 def _search(query: str, k: int = TOP_K):
@@ -206,11 +306,11 @@ def _search(query: str, k: int = TOP_K):
     embedder, embeddings = _get_index()
 
     # Meaning score: cosine similarity (embeddings are normalised), roughly 0..1
-    q = embedder.encode([query], normalize_embeddings=True)[0]
+    q = embedder.encode([normalise_query(query)], normalize_embeddings=True)[0]
     meaning = embeddings @ q
 
     # Keyword score: scaled so the best match = 1 (all 0 if no word matches)
-    raw = _get_bm25().scores(query)
+    raw = _get_bm25().scores(normalise_query(query))
     best_keyword = float(raw.max())
     keywords = raw / best_keyword if best_keyword > 0 else raw
 
