@@ -149,9 +149,19 @@ def warm_up() -> None:
 # ---------- 3a. Keyword search (BM25) ----------
 # Words that appear everywhere don't help find the right row
 STOPWORDS = {
-    "a", "an", "and", "any", "are", "at", "can", "do", "does", "for", "how", "i", "in", "is",
-    "it", "me", "my", "near", "of", "on", "or", "the", "there", "to", "what", "where", "which",
-    "who", "with", "you", "your","yang", "di", "dengan", "ini", "itu", "juga", "saya", "sudah", "sama", "bagi", "bukan", "oleh", "dari"
+    # English stopwords
+    "a", "an", "and", "any", "are", "at", "can", "do", "does",
+    "for", "how", "i", "in", "is", "it", "me", "my", "near",
+    "of", "on", "or", "the", "there", "to", "what", "where",
+    "which", "who", "with", "you", "your",
+
+    # Malay stopwords
+    "yang", "di", "dengan", "ini", "itu", "juga", "saya",
+    "sudah", "sama", "bagi", "bukan", "oleh", "dari",
+    "dan", "atau", "untuk", "ke", "daripada", "pada",
+    "adalah", "akan", "telah", "tidak", "ada", "apa",
+    "siapa", "mana", "berapa", "bagaimana", "boleh",
+    "sila", "kami", "kita", "mereka", "dia", "nya"
 }
 
 
@@ -338,19 +348,28 @@ def _ask_gemini(prompt: str, api_key: str) -> str | None:
     return None
 
 
-# ---------- Greetings, thanks and goodbye (no search, no Gemini call) ----------
+# ----------6. Greetings, thanks and goodbye (no search, no Gemini call) ----------
 
 GREETING_REPLY = (
     "Hello! I'm the B40 Health Assistant. I can help you find PeKa B40 panel clinics "
     "(address, phone number, map) and explain PeKa Sihat and Skim Perubatan MADANI. "
     "What would you like to know?"
+    "<br><br>"
+    
+    "Hi! Saya ialah Pembantu Kesihatan B40. Saya boleh membantu anda mencari klinik panel PeKa B40 "
+    "(alamat, nombor telefon, peta) dan menerangkan tentang PeKa Sihat serta Skim Perubatan MADANI. "
+    "Apakah yang ingin anda ketahui?"
 )
 THANKS_REPLY = (
     "You're welcome! I'm glad I could help. Ask me anything else about PeKa B40 clinics "
     "or the health programmes."
+    "<br><br>"
+    
+    "Sama-sama! Saya gembira dapat membantu anda. Tanyakan kepada saya apa-apa soalan lain "
+    "berkaitan klinik PeKa B40 atau program kesihatan."
 )
-BYE_REPLY = "Goodbye! Take care and stay healthy."
-
+BYE_REPLY = "Goodbye! Take care and stay healthy. <br><br>Selamat tinggal! Jaga diri dan kekal sihat."
+    
 GREETING_WORDS = {
     "hi", "hai", "hello", "hey", "salam", "assalamualaikum", "good", "morning", "afternoon",
     "evening", "selamat", "pagi", "petang", "malam", "there",
