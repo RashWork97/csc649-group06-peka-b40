@@ -7,6 +7,11 @@ THEME = gr.themes.Soft(
     secondary_hue="sky",
     neutral_hue="slate",
     font=[gr.themes.GoogleFont("Poppins"), "ui-sans-serif", "system-ui", "sans-serif"],
+).set(
+    body_background_fill="*neutral_200",
+    block_background_fill="white",
+    block_border_width="1px",
+    block_border_color="*neutral_300",
 )
 
 CUSTOM_CSS = """
@@ -42,6 +47,27 @@ CUSTOM_CSS = """
     height: 55px;
     width: auto;
     margin-right: 8px;
+}
+
+#chat-input {
+    background: white !important;
+    border: 1.5px solid var(--neutral-500) !important;
+    border-radius: 12px !important;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+#chat-input:focus-within {
+    border-color: var(--primary-600) !important;
+    box-shadow: 0 0 0 3px var(--primary-200);
+}
+
+#chat-input textarea::placeholder {
+    color: var(--neutral-500);
+    opacity: 1;
+}
+
+.dark #chat-input {
+    background: var(--neutral-800) !important;
 }
 
 """
