@@ -20,7 +20,7 @@ from ui.styles import CUSTOM_CSS, THEME
 
 
 def respond(message, history):
-    reply, sources = answer(message)
+    reply, sources = answer(message, history)
     if not sources:
         return reply
     return reply #+ "\n\n**Sources:**\n" + "\n".join(f"- {s}" for s in sources)
