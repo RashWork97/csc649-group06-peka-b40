@@ -46,6 +46,8 @@ EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
 # "latest" aliases always point to the newest model, so the code doesn't break when Google
 # retires an old version (gemini-2.5-flash from the slides is no longer given to new keys).
 GEMINI_MODELS = ["gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.1-flash-lite"]
+EMBED_MAX_SEQ_LEN = 128  # tokens per row; lower (e.g. 96) = faster, but more text is cut off
+EMBED_BATCH_SIZE = 64  # rows embedded at once; bigger is usually faster (use less if RAM is tight)
 TOP_K = 5  # how many Q&As to give Gemini as context
 KEYWORD_WEIGHT = 0.5  # 0 = meaning only, 1 = keywords only
 SOURCE_CUTOFF = 0.75  # only show sources scoring at least 75% of the best match
@@ -141,31 +143,74 @@ def _get_df() -> pd.DataFrame:
 
 # ---------- 2. Embeddings (heavy, cached on disk) ----------
 
+def _pick_device() -> str:
+    """Use a GPU if there is one (10-30x faster than CPU), otherwise CPU."""
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return "cuda"
+        if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        pass
+    return "cpu"
+
+
+def _text_key(text: str) -> str:
+    return hashlib.md5(text.encode("utf-8")).hexdigest()
+
+
 def _get_index():
-    """Returns (embedder, embeddings). Loads sentence-transformers on first use."""
+    """Returns (embedder, embeddings). Loads sentence-transformers on first use.
+
+    Embeddings are cached PER ROW (keyed by a hash of the text), so editing or adding rows
+    only re-embeds those rows instead of the whole 10,000-row file.
+    """
     if "index" not in _cache:
         from sentence_transformers import SentenceTransformer
 
         df = _get_df()
         texts = (df["Question"] + " " + df["Answer"]).tolist()
+        keys = [_text_key(t) for t in texts]
 
-        # Cache depends on both datasets and the embedding model.
-        file_hash = hashlib.md5(
-            FAQ_CSV.read_bytes() + FAQ_CSV_MS.read_bytes() + EMBEDDING_MODEL.encode()
-        ).hexdigest()[:12]
-        cache_file = CACHE_DIR / f"faq-bilingual-embeddings-{file_hash}.npy"
-        embedder = SentenceTransformer(EMBEDDING_MODEL, device="cpu")
-        embeddings = None
+        embedder = SentenceTransformer(EMBEDDING_MODEL, device=_pick_device())
+        embedder.max_seq_length = EMBED_MAX_SEQ_LEN  # longer text is cut off anyway; cap = faster
+
+        safe_model = EMBEDDING_MODEL.replace("/", "_")
+        cache_file = CACHE_DIR / f"embeddings-{safe_model}-{EMBED_MAX_SEQ_LEN}.npz"
+
+        store: dict[str, np.ndarray] = {}
         if cache_file.exists():
-            cached = np.load(cache_file)
-            if cached.shape == (len(texts), embedder.get_sentence_embedding_dimension()):
-                embeddings = cached
+            try:
+                with np.load(cache_file, allow_pickle=False) as data:
+                    store = dict(zip(data["keys"].tolist(), data["vectors"]))
                 print("Loading cached bilingual embeddings...")
-        if embeddings is None:
-            print(f"Embedding {len(texts)} Q&A pairs...")
-            embeddings = embedder.encode(texts, normalize_embeddings=True, show_progress_bar=True)
+            except Exception as error:  # corrupt cache: just rebuild it
+                log.warning("Could not read embedding cache (%s); rebuilding.", error)
+                store = {}
+
+        # only embed rows we have never seen (duplicates are embedded once)
+        missing = {k: t for k, t in zip(keys, texts) if k not in store}
+        if missing:
+            print(f"Embedding {len(missing)} new Q&A pairs ({len(texts) - len(missing)} cached)...")
+            new_keys = list(missing)
+            new_vectors = embedder.encode(
+                [missing[k] for k in new_keys],
+                batch_size=EMBED_BATCH_SIZE,
+                normalize_embeddings=True,
+                show_progress_bar=True,
+            )
+            store.update(zip(new_keys, new_vectors))
+            store = {k: store[k] for k in dict.fromkeys(keys)}  # drop rows no longer in the CSVs
             CACHE_DIR.mkdir(exist_ok=True)
-            np.save(cache_file, embeddings)
+            np.savez(
+                cache_file,
+                keys=np.array(list(store)),
+                vectors=np.stack(list(store.values())).astype("float32"),
+            )
+
+        embeddings = np.stack([store[k] for k in keys])
         _cache["index"] = (embedder, embeddings)
     return _cache["index"]
 
