@@ -10,7 +10,6 @@ venv/
 # Model files / caches (too big for GitHub)
 *.bin
 *.safetensors
-.cache/
 
 # Mac
 .DS_Store
