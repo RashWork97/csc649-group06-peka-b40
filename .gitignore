@@ -13,3 +13,5 @@ venv/
 
 # Mac
 .DS_Store
+.cache/faq-embeddings-ae0c9bd02624.npy
+preview_loading.py
