@@ -257,6 +257,12 @@ STOPWORDS.update({
     "apa", "apakah", "siapa", "siapakah", "ke", "dan", "atau",
     "untuk", "adakah", "ada", "nak", "mahu", "kat", "mana",
     "ialah", "adalah", "terdapat",
+
+    # Common Malaysian Malay shortforms
+    "yg", "dgn", "utk", "sy", "sya",
+    "awk", "pd", "dlm", "sbg",
+    "je", "jer", "shj", "ni", "tu",
+    "jg", "dh", "dah", "sje",
 })
 
 
